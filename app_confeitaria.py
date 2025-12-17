@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 import csv
 import os
+import json # <--- IMPORTANTE PARA LER OS SEGREDOS NA NUVEM
 from datetime import datetime
 import gspread
 from google.oauth2.service_account import Credentials
@@ -13,19 +14,31 @@ NOME_DA_PLANILHA_GOOGLE = "cakes"  # <--- CERTIFIQUE-SE QUE O NOME É EXATAMENTE
 
 # --- FUNÇÕES ---
 
-# 1. Conexão com Google Sheets
+# 1. Conexão Híbrida com Google Sheets (PC e Nuvem)
 def conectar_google_sheets():
+    scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+    
     try:
-        # Define as permissões
-        scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
-        # Carrega o arquivo JSON (tem que estar na mesma pasta)
-        credentials = Credentials.from_service_account_file("credenciais.json", scopes=scopes)
+        # A. Tenta ler dos SEGREDOS do Streamlit (Modo Nuvem)
+        if "CREDENCIAIS_CONFEITARIA" in st.secrets:
+            # Converte o texto do segredo de volta para um dicionário JSON
+            credenciais_dict = json.loads(st.secrets["CREDENCIAIS_CONFEITARIA"])
+            credentials = Credentials.from_service_account_info(credenciais_dict, scopes=scopes)
+            
+        # B. Se não achar segredos, tenta ler o ARQUIVO (Modo Computador)
+        else:
+            # Verifica se o arquivo existe antes de tentar abrir
+            if os.path.exists("credenciais.json"):
+                credentials = Credentials.from_service_account_file("credenciais.json", scopes=scopes)
+            else:
+                st.error("⚠️ Arquivo 'credenciais.json' não encontrado e nenhum Segredo configurado.")
+                return None
+            
         client = gspread.authorize(credentials)
-        # Abre a planilha pelo nome
         return client.open(NOME_DA_PLANILHA_GOOGLE).sheet1
+        
     except Exception as e:
-        # Se der erro, avisa na tela
-        st.error(f"⚠️ Erro ao conectar no Google Sheets: {e}")
+        st.error(f"Erro de Conexão com Google Sheets: {e}")
         return None
 
 # 2. Salvar no Google Sheets
@@ -48,6 +61,7 @@ def salvar_no_sheets(dados_venda):
         except Exception as e:
             st.error(f"Erro ao salvar linha na planilha: {e}")
             return False
+    return False
 
 # 3. Funções do CSV (Banco de Dados Local)
 def carregar_dados():
@@ -215,10 +229,9 @@ if menu == "Nova Encomenda":
                 if sucesso_sheets:
                     st.success("Sucesso! Salvo no Computador e na Nuvem! ☁️")
                 else:
-                    st.warning("Salvo no computador, mas DEU ERRO no Google Sheets (verifique a conexão).")
+                    st.warning("Salvo no computador, mas FALHA ao conectar na nuvem (Google Sheets).")
                     
                 st.balloons()
-                # Pausa breve para ler a mensagem antes de recarregar
                 import time
                 time.sleep(2) 
                 st.rerun()
