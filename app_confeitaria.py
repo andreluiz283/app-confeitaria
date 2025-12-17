@@ -3,12 +3,53 @@ import pandas as pd
 import csv
 import os
 from datetime import datetime
+import gspread
+from google.oauth2.service_account import Credentials
 
 # --- CONFIGURAÇÕES ---
 ARQUIVO_BANCO = "vendas_mamae.csv"
 ARQUIVO_LOGO = "logo_adriana.jpg"
+NOME_DA_PLANILHA_GOOGLE = "cakes"  # <--- CERTIFIQUE-SE QUE O NOME É EXATAMENTE ESSE NO GOOGLE
 
 # --- FUNÇÕES ---
+
+# 1. Conexão com Google Sheets
+def conectar_google_sheets():
+    try:
+        # Define as permissões
+        scopes = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive"]
+        # Carrega o arquivo JSON (tem que estar na mesma pasta)
+        credentials = Credentials.from_service_account_file("credenciais.json", scopes=scopes)
+        client = gspread.authorize(credentials)
+        # Abre a planilha pelo nome
+        return client.open(NOME_DA_PLANILHA_GOOGLE).sheet1
+    except Exception as e:
+        # Se der erro, avisa na tela
+        st.error(f"⚠️ Erro ao conectar no Google Sheets: {e}")
+        return None
+
+# 2. Salvar no Google Sheets
+def salvar_no_sheets(dados_venda):
+    aba = conectar_google_sheets()
+    if aba:
+        try:
+            nova_linha = [
+                dados_venda["cliente"],
+                dados_venda["produto"],
+                dados_venda["valor_doce"],
+                dados_venda["taxa_entrega"],
+                dados_venda["total"],
+                dados_venda["data"],
+                dados_venda["endereco"],
+                str(datetime.now()) # Data e Hora do sistema
+            ]
+            aba.append_row(nova_linha)
+            return True
+        except Exception as e:
+            st.error(f"Erro ao salvar linha na planilha: {e}")
+            return False
+
+# 3. Funções do CSV (Banco de Dados Local)
 def carregar_dados():
     if not os.path.exists(ARQUIVO_BANCO):
         return []
@@ -58,12 +99,12 @@ def gerar_html_impressao(dataframe):
 st.set_page_config(page_title="Adriana Cakes & Cia", page_icon="🍰", layout="wide")
 st.markdown("<style>#MainMenu {visibility: hidden;} footer {visibility: hidden;}</style>", unsafe_allow_html=True)
 
-# --- INICIALIZAÇÃO DE ESTADO (MEMÓRIA TEMPORÁRIA) ---
+# --- INICIALIZAÇÃO DE ESTADO ---
 if 'vendas' not in st.session_state:
     st.session_state['vendas'] = carregar_dados()
 
 if 'carrinho' not in st.session_state:
-    st.session_state['carrinho'] = [] # Lista para guardar os itens do pedido atual
+    st.session_state['carrinho'] = []
 
 # --- MENU LATERAL ---
 with st.sidebar:
@@ -79,22 +120,27 @@ if menu == "Nova Encomenda":
     # --- PARTE A: ADICIONAR ITENS AO CARRINHO ---
     st.markdown("### 1. O que a cliente pediu?")
     
+    # Função Callback que adiciona e LIMPA os campos
+    def adicionar_item():
+        nome = st.session_state.get("temp_item")
+        valor = st.session_state.get("temp_valor")
+        
+        if nome and valor is not None:
+            # Adiciona ao carrinho
+            st.session_state['carrinho'].append({"item": nome, "valor": valor})
+            # Limpa os campos alterando o Session State
+            st.session_state["temp_item"] = ""    
+            st.session_state["temp_valor"] = None 
+        
     with st.container(border=True):
         col_prod, col_val, col_btn = st.columns([3, 2, 1])
         
-        # Inputs temporários para adicionar ao carrinho
-        nome_item = col_prod.text_input("Item (Ex: Bolo)", key="temp_item")
-        valor_item = col_val.number_input("Valor (R$)", min_value=0.0, step=0.01, format="%.2f", value=None, placeholder="0.00", key="temp_valor")
+        # Inputs controlados pelas chaves (keys)
+        col_prod.text_input("Item (Ex: Bolo)", key="temp_item")
+        col_val.number_input("Valor (R$)", min_value=0.0, step=0.01, format="%.2f", key="temp_valor", value=None, placeholder="0.00")
         
-        # Botão que adiciona na lista temporária
-        if col_btn.button("➕ Adicionar", use_container_width=True):
-            if nome_item and valor_item is not None:
-                st.session_state['carrinho'].append({"item": nome_item, "valor": valor_item})
-                st.success(f"'{nome_item}' adicionado!")
-                # Truque para limpar os campos: recarregar
-                st.rerun()
-            else:
-                st.warning("Preencha nome e valor do item.")
+        # Botão chama a função de adicionar/limpar
+        col_btn.button("➕ Adicionar", on_click=adicionar_item, use_container_width=True)
 
     # --- PARTE B: VER CARRINHO ---
     if len(st.session_state['carrinho']) > 0:
@@ -104,7 +150,6 @@ if menu == "Nova Encomenda":
         total_carrinho = 0
         texto_produtos = []
         
-        # Mostra lista bonita
         for i, item in enumerate(st.session_state['carrinho']):
             st.text(f"{i+1}. {item['item']} - R$ {item['valor']:.2f}")
             total_carrinho += item['valor']
@@ -142,12 +187,11 @@ if menu == "Nova Encomenda":
             if not cliente:
                 st.error("Falta o nome do cliente!")
             else:
-                # Junta todos os nomes num texto só. Ex: "Bolo (50) + Coxinha (30)"
                 descricao_completa = " + ".join(texto_produtos)
                 
                 nova_venda = {
                     "cliente": cliente,
-                    "produto": descricao_completa, # Salva a lista como texto
+                    "produto": descricao_completa,
                     "valor_doce": total_carrinho,
                     "taxa_entrega": taxa,
                     "total": valor_final,
@@ -155,13 +199,28 @@ if menu == "Nova Encomenda":
                     "endereco": endereco
                 }
                 
+                # 1. Salva na Memória do Site
                 st.session_state['vendas'].append(nova_venda)
+                
+                # 2. Salva no CSV (Computador)
                 salvar_dados(st.session_state['vendas'])
                 
-                # Limpa tudo para o próximo
-                st.session_state['carrinho'] = []
-                st.success("Pedido salvo com todos os itens!")
+                # 3. Salva no Google Sheets (Nuvem)
+                st.toast("Enviando para o Google Sheets...")
+                sucesso_sheets = salvar_no_sheets(nova_venda)
+                
+                # Feedback Final
+                st.session_state['carrinho'] = [] # Limpa carrinho
+                
+                if sucesso_sheets:
+                    st.success("Sucesso! Salvo no Computador e na Nuvem! ☁️")
+                else:
+                    st.warning("Salvo no computador, mas DEU ERRO no Google Sheets (verifique a conexão).")
+                    
                 st.balloons()
+                # Pausa breve para ler a mensagem antes de recarregar
+                import time
+                time.sleep(2) 
                 st.rerun()
 
     else:
@@ -203,12 +262,11 @@ elif menu == "Editar Pedido":
         idx = int(escolha.split(".")[0]) - 1
         item = vendas[idx]
         
-        st.info("Obs: Se quiser mudar os itens, escreva eles manualmente no campo Produto.")
+        st.info("Obs: A edição altera apenas o arquivo local, não atualiza o Google Sheets automaticamente.")
         
         with st.form("form_edit"):
             c1, c2 = st.columns(2)
             n_cli = c1.text_input("Cliente", value=item['cliente'])
-            # Aqui vai aparecer "Bolo + Docinhos" para editar em texto
             n_prod = c2.text_input("Descrição dos Produtos", value=item['produto'])
             
             c3, c4 = st.columns(2)
@@ -249,7 +307,7 @@ elif menu == "Excluir Pedido":
             removido = vendas.pop(idx)
             salvar_dados(vendas)
             st.session_state['vendas'] = carregar_dados()
-            st.success(f"Pedido de {removido['cliente']} apagado!")
+            st.success(f"Pedido de {removido['cliente']} apagado do sistema local!")
             st.rerun()
     else:
         st.info("Lista vazia.")
